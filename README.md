@@ -1,0 +1,20 @@
+# Mage Mirror（魔法镜）
+
+AR 魔法镜：摄像头里看见自己，手上燃起火焰、握拳聚成火球、甩手掷出。
+
+## 跑
+- `npm install`
+- `npm run dev` → http://localhost:5180 （允许摄像头）
+- 摊开手掌点火（手举高→火苗升腾）· 握拳聚焰 · 快速松手甩出
+
+## 测试
+- `npm test` —— 纯逻辑单测（手势/信号/物理/状态机）
+- `npm run build && npm run harness` —— 确定性视觉质检（ship 闸门，截帧断言火焰出现/锚定/不闪/掷出）
+
+## 架构
+单向数据流 `camera → tracking → gestures → spells → vfx → compositor`。
+gestures/spells 零渲染依赖、可 TDD；vfx 用 three.js+bloom；harness 靠 `?freeze`+`window.__mage` 喂帧确定性回放。
+
+## 现状 / 后续
+MVP = 火系单手闭环。后续：左手冰系(爱莎)→双手控大小→捏指火星→多抛射体。
+设计 spec: `docs/superpowers/specs/2026-06-11-mage-mirror-design.md`
