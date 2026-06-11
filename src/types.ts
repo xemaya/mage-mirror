@@ -18,14 +18,17 @@ export type GestureState = {
 
 export type Projectile = { pos: Vec2; vel: Vec2; born: number }
 
-/** 单手法术状态：手上握着可抛火球 + 已抛出的飞行火球 */
-export type SpellState = {
-  /** 手上是否正握着一颗可抛的火球（冷却中为 false） */
-  armed: boolean
-  /** 手/握持火球的位置，归一化图像坐标 */
-  anchor: Vec2
-  /** 已抛出、正在飞行的火球 */
-  projectiles: Projectile[]
+/** 单只手的输入（按固定 slot 0/1） */
+export type HandInput = { center: Vec2; vel: Vec2; present: boolean }
+
+/** 全场唯一一颗魔法球的状态（被某手握着 or 飞行中，可被另一手接住） */
+export type BallState = {
+  /** 是否已出现（至少出现过一只手） */
+  active: boolean
+  /** 火球位置，归一化图像坐标 */
+  pos: Vec2
+  /** 飞行中(true) 还是被握着(false) */
+  flying: boolean
 }
 
 /** MediaPipe 21 点索引 */

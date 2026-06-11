@@ -1,8 +1,8 @@
 import { startHandSource } from './tracking/HandSource'
 import { palmCenter, velocity } from './gestures/signals'
-import { ThrowSpell } from './spells/ThrowSpell'
+import { MagicBall } from './spells/MagicBall'
 import { VfxScene } from './vfx/VfxScene'
-import type { HandFrame, SpellState, Vec2 } from './types'
+import type { HandFrame, HandInput, BallState, Vec2 } from './types'
 
 const video = document.getElementById('cam') as HTMLVideoElement
 const canvas = document.getElementById('gl') as HTMLCanvasElement
@@ -35,8 +35,8 @@ function describeCamError(e: any): string {
 const vfx = new VfxScene(canvas, { preserveDrawingBuffer: FREEZE })
 window.addEventListener('resize', () => vfx.resize())
 
-// 每手一套状态机（slot 0/1）+ 上一帧掌心
-const spells = [new ThrowSpell(), new ThrowSpell()]
+// 全场唯一一颗魔法球 + 上一帧掌心(按 slot)
+const ball = new MagicBall()
 const prevCenters: (Vec2 | null)[] = [null, null]
 const dist = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y)
 
@@ -57,25 +57,24 @@ function matchSlots(centers: Vec2[]): number[] {
   return cost(0, 1) + cost(1, 0) < cost(0, 0) + cost(1, 1) ? [1, 0] : [0, 1]
 }
 
-function frameToStates(f: HandFrame, dt: number): SpellState[] {
+function frameToBall(f: HandFrame, dt: number): BallState {
   const centers = f.hands.slice(0, 2).map(palmCenter)
   const slots = matchSlots(centers)
-  const states: (SpellState | null)[] = [null, null]
+  const hands: HandInput[] = [
+    { center: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, present: false },
+    { center: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, present: false },
+  ]
   const used = new Set<number>()
   for (let i = 0; i < centers.length; i++) {
     const slot = slots[i]
     const center = centers[i]
     const vel = velocity(center, prevCenters[slot], dt)
-    states[slot] = spells[slot].update(center, vel, true, dt)
+    hands[slot] = { center, vel, present: true }
     prevCenters[slot] = center
     used.add(slot)
   }
-  for (let s = 0; s < 2; s++) {
-    if (used.has(s)) continue
-    prevCenters[s] = null
-    states[s] = spells[s].update({ x: 0, y: 0 }, { x: 0, y: 0 }, false, dt)
-  }
-  return states as SpellState[]
+  for (let s = 0; s < 2; s++) if (!used.has(s)) prevCenters[s] = null
+  return ball.update(hands, dt)
 }
 
 if (FREEZE) {
@@ -85,9 +84,9 @@ if (FREEZE) {
   ;(window as any).__mage = {
     feed(frame: HandFrame, dt = 0.016) {
       simTime += dt
-      const states = frameToStates(frame, dt)
-      vfx.render(states, simTime, dt)
-      return states
+      const state = frameToBall(frame, dt)
+      vfx.render(state, simTime, dt)
+      return state
     },
   }
   document.getElementById('cam')!.remove()
@@ -108,8 +107,8 @@ if (FREEZE) {
           const now = f.t
           const dt = Math.min(0.05, Math.max(0.001, now - lastT))
           lastT = now
-          const states = frameToStates(f, dt)
-          vfx.render(states, now, dt)
+          const state = frameToBall(f, dt)
+          vfx.render(state, now, dt)
           hint.style.opacity = f.hands.length ? '0.3' : '0.7'
         },
       })

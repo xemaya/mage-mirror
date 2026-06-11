@@ -1,5 +1,5 @@
-// 确定性视觉质检（ship 闸门）：握火球→挥手抛出→火尾，截帧断言。
-// 模型 v2：每只手握一颗火球(armed)，快速挥手抛出带火尾的飞行火球。
+// 确定性视觉质检（ship 闸门）：握球→挥手抛出→火尾，截帧断言。
+// 模型 v3：全场一颗火球(MagicBall)被手握住/挥手抛飞。宽屏视口验证不压扁(火球要圆)。
 // 跑：npm run build && node harness/verify.mjs
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
@@ -47,12 +47,21 @@ async function measure(page) {
     let peak = 0
     for (let gy = 0; gy < 4; gy++) for (let gx = 0; gx < 6; gx++)
       peak = Math.max(peak, boxMean(gx / 6, gy / 4, (gx + 1) / 6, (gy + 1) / 4))
+    // 亮斑包围盒(像素)→ 宽高比,验证火球是圆的不被拉扁
+    let minx = w, maxx = -1, miny = h, maxy = -1, n = 0
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const i = (y * w + x) * 4
+      if (d[i] + d[i + 1] + d[i + 2] > 540) {
+        n++; if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y
+      }
+    }
+    const ratio = n > 20 && maxy > miny ? (maxx - minx) / (maxy - miny) : 0
     return {
       center: boxMean(0.42, 0.40, 0.58, 0.58),
       left: boxMean(0.08, 0.34, 0.36, 0.62),
       right: boxMean(0.64, 0.34, 0.92, 0.62),
       ctrl: boxMean(0.0, 0.0, 0.16, 0.16), // 角落=噪声本底
-      peak,
+      peak, ratio, n,
     }
   })
 }
@@ -63,7 +72,7 @@ await new Promise((r) => setTimeout(r, 3000))
 
 const GL = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
 const browser = await chromium.launch({ args: GL })
-const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } }) // 16:9 宽屏,验证不压扁
 const errors = []
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
 page.on('pageerror', (e) => errors.push(e.message))
@@ -92,6 +101,11 @@ const right = at(seg.right.end - 1)
 right.left > right.right * 2.5
   ? ok(`镜像X守护：右手→屏幕左 左区=${right.left.toFixed(0)} ≫ 右区=${right.right.toFixed(0)}`)
   : fail(`镜像X失败：左区=${right.left.toFixed(0)} 右区=${right.right.toFixed(0)}(左应≫右)`)
+
+// B2. 不压扁：宽屏视口下,握持火球的亮斑宽高比应接近 1(圆),不被横向拉扁
+armed.ratio > 0.6 && armed.ratio < 1.6
+  ? ok(`火球不压扁: 宽高比=${armed.ratio.toFixed(2)}(≈1 为圆)`)
+  : fail(`火球被压扁: 宽高比=${armed.ratio.toFixed(2)}(应 0.6~1.6;远大=横向拉扁)`)
 
 // C. 抛出+火尾：手已离开(fly),画面里仍有集中亮斑(飞行火球/火尾)远超空闲峰值
 const flyEarly = at(seg.fly.start + 4)
