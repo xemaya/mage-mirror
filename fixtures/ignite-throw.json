@@ -1,9 +1,10 @@
 {
-  "note": "点火(张掌,手举高)→聚焰(握拳)→快速松开上抛(掷出)。每帧 dt=0.016。",
+  "note": "偏心(镜像X测试)→点火(张掌,手举高)→聚焰(握拳)→快速松开上抛(掷出)。每帧 dt=0.016。投掷速度由 cx/cy 帧间差分在 app 内部推算，无需外部 vx/vy 字段。",
   "frames": [
-    { "pose": "OPEN_PALM", "cx": 0.5, "cy": 0.45, "vx": 0, "vy": 0, "repeat": 30 },
-    { "pose": "FIST",      "cx": 0.5, "cy": 0.45, "vx": 0, "vy": 0, "repeat": 20 },
-    { "pose": "OPEN_PALM", "cx": 0.5, "cy": 0.25, "vx": 0, "vy": -2.5, "repeat": 1 },
-    { "pose": "NONE",      "cx": 0,   "cy": 0,    "vx": 0, "vy": 0, "repeat": 60 }
+    { "pose": "OPEN_PALM", "cx": 0.8, "cy": 0.45, "repeat": 10 },
+    { "pose": "OPEN_PALM", "cx": 0.5, "cy": 0.45, "repeat": 30 },
+    { "pose": "FIST",      "cx": 0.5, "cy": 0.45, "repeat": 20 },
+    { "pose": "OPEN_PALM", "cx": 0.5, "cy": 0.25, "repeat": 1  },
+    { "pose": "NONE",      "cx": 0,   "cy": 0,    "repeat": 60 }
   ]
 }
