@@ -16,14 +16,15 @@ export type GestureState = {
   velocity: Vec2
 }
 
-export type SpellPhase = 'idle' | 'flame' | 'held' | 'thrown'
 export type Projectile = { pos: Vec2; vel: Vec2; born: number }
+
+/** 单手法术状态：手上握着可抛火球 + 已抛出的飞行火球 */
 export type SpellState = {
-  phase: SpellPhase
-  /** 当前法术锚点（掌心），归一化图像坐标 */
+  /** 手上是否正握着一颗可抛的火球（冷却中为 false） */
+  armed: boolean
+  /** 手/握持火球的位置，归一化图像坐标 */
   anchor: Vec2
-  /** 0..1 火焰强度（掌高映射） */
-  intensity: number
+  /** 已抛出、正在飞行的火球 */
   projectiles: Projectile[]
 }
 

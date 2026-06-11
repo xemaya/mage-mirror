@@ -1,9 +1,8 @@
 import { startHandSource } from './tracking/HandSource'
-import { classify } from './gestures/classify'
-import { palmCenter, palmHeight, velocity } from './gestures/signals'
-import { FireSpell } from './spells/FireSpell'
+import { palmCenter, velocity } from './gestures/signals'
+import { ThrowSpell } from './spells/ThrowSpell'
 import { VfxScene } from './vfx/VfxScene'
-import type { HandFrame, GestureState, SpellState, Vec2 } from './types'
+import type { HandFrame, SpellState, Vec2 } from './types'
 
 const video = document.getElementById('cam') as HTMLVideoElement
 const canvas = document.getElementById('gl') as HTMLCanvasElement
@@ -36,30 +35,47 @@ function describeCamError(e: any): string {
 const vfx = new VfxScene(canvas, { preserveDrawingBuffer: FREEZE })
 window.addEventListener('resize', () => vfx.resize())
 
-// 每只手一套状态机 + 上一帧掌心
-const spells = [new FireSpell(), new FireSpell()]
+// 每手一套状态机（slot 0/1）+ 上一帧掌心
+const spells = [new ThrowSpell(), new ThrowSpell()]
 const prevCenters: (Vec2 | null)[] = [null, null]
+const dist = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y)
+
+/** 把本帧检测到的手按「与上一帧最近」分配到固定 slot，避免左右手错位导致速度乱跳→误抛 */
+function matchSlots(centers: Vec2[]): number[] {
+  if (centers.length === 0) return []
+  const p0 = prevCenters[0], p1 = prevCenters[1]
+  if (centers.length === 1) {
+    const d0 = p0 ? dist(centers[0], p0) : Infinity
+    const d1 = p1 ? dist(centers[0], p1) : Infinity
+    return [d1 < d0 ? 1 : 0]
+  }
+  if (!p0 && !p1) return [0, 1]
+  const cost = (h: number, s: number) => {
+    const p = s === 0 ? p0 : p1
+    return p ? dist(centers[h], p) : 0.5
+  }
+  return cost(0, 1) + cost(1, 0) < cost(0, 0) + cost(1, 1) ? [1, 0] : [0, 1]
+}
 
 function frameToStates(f: HandFrame, dt: number): SpellState[] {
-  const states: SpellState[] = []
-  for (let i = 0; i < Math.min(f.hands.length, 2); i++) {
-    const lm = f.hands[i]
-    const center = palmCenter(lm)
-    const g: GestureState = {
-      pose: classify(lm),
-      palmCenter: center,
-      palmHeight: palmHeight(center),
-      velocity: velocity(center, prevCenters[i], dt),
-    }
-    prevCenters[i] = center
-    states.push(spells[i].update(g, dt))
+  const centers = f.hands.slice(0, 2).map(palmCenter)
+  const slots = matchSlots(centers)
+  const states: (SpellState | null)[] = [null, null]
+  const used = new Set<number>()
+  for (let i = 0; i < centers.length; i++) {
+    const slot = slots[i]
+    const center = centers[i]
+    const vel = velocity(center, prevCenters[slot], dt)
+    states[slot] = spells[slot].update(center, vel, true, dt)
+    prevCenters[slot] = center
+    used.add(slot)
   }
-  // 没出现的手 → 喂 NONE 让其衰减
-  for (let i = f.hands.length; i < 2; i++) {
-    prevCenters[i] = null
-    states.push(spells[i].update({ pose: 'NONE', palmCenter: { x: 0, y: 0 }, palmHeight: 0, velocity: { x: 0, y: 0 } }, dt))
+  for (let s = 0; s < 2; s++) {
+    if (used.has(s)) continue
+    prevCenters[s] = null
+    states[s] = spells[s].update({ x: 0, y: 0 }, { x: 0, y: 0 }, false, dt)
   }
-  return states
+  return states as SpellState[]
 }
 
 if (FREEZE) {
@@ -70,7 +86,7 @@ if (FREEZE) {
     feed(frame: HandFrame, dt = 0.016) {
       simTime += dt
       const states = frameToStates(frame, dt)
-      vfx.render(states, simTime)
+      vfx.render(states, simTime, dt)
       return states
     },
   }
@@ -88,12 +104,12 @@ if (FREEZE) {
         video,
         onStatus: (s) => { status.textContent = s },
         onFrame: (f: HandFrame) => {
-          if (!entered) { entered = true; overlay.style.display = 'none' }
+          if (!entered) { entered = true; overlay.style.display = 'none'; vfx.setVideo(video) }
           const now = f.t
           const dt = Math.min(0.05, Math.max(0.001, now - lastT))
           lastT = now
           const states = frameToStates(f, dt)
-          vfx.render(states, now)
+          vfx.render(states, now, dt)
           hint.style.opacity = f.hands.length ? '0.3' : '0.7'
         },
       })

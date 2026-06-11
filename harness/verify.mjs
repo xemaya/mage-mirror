@@ -1,52 +1,59 @@
+// 确定性视觉质检（ship 闸门）：握火球→挥手抛出→火尾，截帧断言。
+// 模型 v2：每只手握一颗火球(armed)，快速挥手抛出带火尾的飞行火球。
+// 跑：npm run build && node harness/verify.mjs
 import { chromium } from 'playwright'
-import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
-// 用 poses fixture 的真实 21 点坐标，按 cx/cy 平移整只手到目标掌心
-const POSES = {
-  OPEN_PALM: [[0.5,0.8],[0.4,0.74],[0.36,0.68],[0.34,0.62],[0.32,0.56],[0.46,0.62],[0.45,0.52],[0.44,0.44],[0.43,0.36],[0.5,0.6],[0.5,0.5],[0.5,0.42],[0.5,0.34],[0.54,0.62],[0.55,0.52],[0.56,0.45],[0.57,0.38],[0.58,0.64],[0.59,0.56],[0.6,0.5],[0.61,0.44]],
-  FIST: [[0.5,0.8],[0.42,0.74],[0.4,0.7],[0.43,0.68],[0.54,0.72],[0.46,0.66],[0.46,0.6],[0.47,0.64],[0.47,0.68],[0.5,0.66],[0.5,0.6],[0.5,0.64],[0.5,0.68],[0.54,0.66],[0.54,0.6],[0.53,0.64],[0.53,0.68],[0.58,0.66],[0.58,0.61],[0.57,0.64],[0.57,0.68]],
-}
-// 原始掌心 ~ (0.5,0.66)；按目标 cx,cy 平移
-const ORIG = { x: 0.5, y: 0.66 }
-function handAt(pose, cx, cy) {
-  if (pose === 'NONE') return []
-  const base = POSES[pose]
-  return base.map(([x, y]) => ({ x: x + (cx - ORIG.x), y: y + (cy - ORIG.y), z: 0 }))
-}
+// 一只手的 21 点模板(张开手掌)；ThrowSpell 只用掌心，姿势无所谓，平移到目标 cx/cy
+const HAND = [[0.5,0.8],[0.4,0.74],[0.36,0.68],[0.34,0.62],[0.32,0.56],[0.46,0.62],[0.45,0.52],[0.44,0.44],[0.43,0.36],[0.5,0.6],[0.5,0.5],[0.5,0.42],[0.5,0.34],[0.54,0.62],[0.55,0.52],[0.56,0.45],[0.57,0.38],[0.58,0.64],[0.59,0.56],[0.6,0.5],[0.61,0.44]]
+const ORIG = { x: 0.5, y: 0.62 } // HAND 模板的掌心(腕+4MCP 均值)近似
+const handAt = (cx, cy) => HAND.map(([x, y]) => ({ x: x + (cx - ORIG.x), y: y + (cy - ORIG.y), z: 0 }))
 
-/**
- * 展开 spec.frames 为帧数组，同时返回每段的 [startIndex, endIndex) 范围。
- * 投掷速度由 app 内部从 cx/cy 帧间差分推算，fixture 不需要 vx/vy 字段。
- *
- * 返回 { frames, ranges }
- *   frames[i] = { hands, t }
- *   ranges[i] = { start, end }   // end 是 exclusive
- */
-function expandFrames(spec) {
-  const frames = []
-  const ranges = []
-  for (const f of spec.frames) {
-    const start = frames.length
-    for (let i = 0; i < f.repeat; i++)
-      frames.push({ hands: f.pose === 'NONE' ? [] : [handAt(f.pose, f.cx, f.cy)], t: 0 })
-    ranges.push({ start, end: frames.length })
-  }
-  return { frames, ranges }
-}
+// —— 生成帧序列 + 记录各阶段索引区间 ——
+const frames = []
+const seg = {}
+const present = (cx, cy) => frames.push({ hands: [handAt(cx, cy)] })
+const absent = () => frames.push({ hands: [] })
+const mark = (name) => { seg[name] = { start: frames.length } }
+const close = (name) => { seg[name].end = frames.length }
 
-async function brightStats(page) {
+mark('idle'); for (let i = 0; i < 4; i++) absent(); close('idle')                        // 没出手:噪声本底基准
+mark('center'); for (let i = 0; i < 25; i++) present(0.5, 0.5); close('center')         // 握球静止(居中)
+for (let i = 0; i < 25; i++) { const t = i / 24; present(0.5 + 0.3 * t, 0.5 - 0.05 * t) } // 慢移到右(不触发抛)
+mark('right'); for (let i = 0; i < 16; i++) present(0.8, 0.45); close('right')           // 握球静止(画面右)
+for (let i = 0; i < 25; i++) { const t = i / 24; present(0.8 - 0.3 * t, 0.45 + 0.05 * t) } // 慢移回中
+for (let i = 0; i < 12; i++) present(0.5, 0.5)                                            // 静置(冷却归零)
+mark('throw'); present(0.55, 0.49); present(0.6, 0.48); present(0.65, 0.47); close('throw') // 快速挥手→抛出
+mark('fly'); for (let i = 0; i < 80; i++) absent(); close('fly')                          // 手离开,火球带尾飞行
+
+// 区域平均亮度。swiftshader 读回有均匀亮噪点 → 用「信号区 vs 对照区」的空间对比抵消它，
+// 比全屏计数可靠得多。返回几个关键区域的平均亮度 + 粗网格峰值。
+async function measure(page) {
   return await page.evaluate(() => {
-    const c = document.getElementById('gl')
-    const tmp = document.createElement('canvas'); tmp.width = c.width; tmp.height = c.height
-    tmp.getContext('2d').drawImage(c, 0, 0)
-    const d = tmp.getContext('2d').getImageData(0, 0, c.width, c.height).data
-    let n = 0, sx = 0, sy = 0
-    for (let p = 0; p < d.length; p += 4) {
-      const lum = d[p] + d[p+1] + d[p+2]
-      if (lum > 300) { n++; const i = p / 4; sx += i % c.width; sy += (i / c.width) | 0 }
+    const c = document.getElementById('gl'), w = c.width, h = c.height
+    const t = document.createElement('canvas'); t.width = w; t.height = h
+    const ctx = t.getContext('2d')
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h) // 叠黑底=用户看到的画面
+    ctx.drawImage(c, 0, 0)
+    const d = ctx.getImageData(0, 0, w, h).data
+    const boxMean = (x0, y0, x1, y1) => {
+      let s = 0, n = 0
+      for (let y = (y0 * h) | 0; y < (y1 * h) | 0; y += 2)
+        for (let x = (x0 * w) | 0; x < (x1 * w) | 0; x += 2) {
+          const i = (y * w + x) * 4; s += d[i] + d[i + 1] + d[i + 2]; n++
+        }
+      return n ? s / n : 0
     }
-    return { n, cx: n ? sx / n / c.width : 0, cy: n ? sy / n / c.height : 0, w: c.width, h: c.height }
+    let peak = 0
+    for (let gy = 0; gy < 4; gy++) for (let gx = 0; gx < 6; gx++)
+      peak = Math.max(peak, boxMean(gx / 6, gy / 4, (gx + 1) / 6, (gy + 1) / 4))
+    return {
+      center: boxMean(0.42, 0.40, 0.58, 0.58),
+      left: boxMean(0.08, 0.34, 0.36, 0.62),
+      right: boxMean(0.64, 0.34, 0.92, 0.62),
+      ctrl: boxMean(0.0, 0.0, 0.16, 0.16), // 角落=噪声本底
+      peak,
+    }
   })
 }
 
@@ -54,84 +61,54 @@ const PORT = 4173
 const server = spawn('npx', ['vite', 'preview', '--port', String(PORT)], { stdio: 'ignore', shell: true })
 await new Promise((r) => setTimeout(r, 3000))
 
-const spec = JSON.parse(readFileSync(new URL('../fixtures/ignite-throw.json', import.meta.url)))
-const { frames, ranges } = expandFrames(spec)
-
-// 用 spec.frames 的 pose 标签找各段索引（按顺序），防止 fixture 追加段时 magic number 失效
-// 段顺序: [0] 偏心OPEN_PALM(镜像测试), [1] 中心OPEN_PALM(点火), [2] FIST, [3] 投掷OPEN_PALM, [4] NONE
-const SEG_MIRROR  = 0  // cx=0.8 偏心段，用于测试镜像X
-const SEG_IGNITE  = 1  // cx=0.5 点火段
-const SEG_FIST    = 2  // 握拳聚焰段
-const SEG_THROW   = 3  // 单帧掷出
-const SEG_NONE    = 4  // 尾随 NONE
-
-const browser = await chromium.launch({
-  args: [
-    '--use-gl=angle',
-    '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader',
-    '--ignore-gpu-blocklist',
-  ]
-})
+const GL = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+const browser = await chromium.launch({ args: GL })
 const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
 const errors = []
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) })
+page.on('pageerror', (e) => errors.push(e.message))
 await page.goto(`http://localhost:${PORT}/?freeze=1`)
 await page.waitForFunction('window.__mage !== undefined', { timeout: 10000 })
 
 const samples = []
 for (const f of frames) {
-  await page.evaluate((fr) => window.__mage.feed({ hands: fr.hands, t: 0 }, 0.016), f)
-  samples.push({ stats: await brightStats(page), hands: f.hands.length })
+  await page.evaluate((fr) => window.__mage.feed(fr, 0.016), f)
+  samples.push(await measure(page))
 }
 
-// —— 断言 ——
 const fail = (m) => { console.error('❌ ' + m); process.exitCode = 1 }
 const ok = (m) => console.log('✅ ' + m)
+const at = (s) => samples[s]
+const idle = at(seg.idle.end - 1) // 还没出手的空闲帧，作为噪声本底基准
 
-// A. 点火(点火段最后一帧)出现火焰
-const igniteIdx = ranges[SEG_IGNITE].end - 1
-const ignite = samples[igniteIdx].stats
-ignite.n > 200 ? ok(`点火出火焰: ${ignite.n} 亮像素`) : fail(`点火无火焰: ${ignite.n}`)
+// A. 握球：center 区明显比角落对照亮(火球聚在手心),且明显比空闲时亮
+const armed = at(seg.center.end - 1)
+armed.center > armed.ctrl * 3 && armed.center > idle.center * 2
+  ? ok(`握火球在手心: center=${armed.center.toFixed(0)} vs 角落=${armed.ctrl.toFixed(0)} / 空闲=${idle.center.toFixed(0)}`)
+  : fail(`握火球未聚于手心: center=${armed.center.toFixed(0)} ctrl=${armed.ctrl.toFixed(0)} idle=${idle.center.toFixed(0)}`)
 
-// B. 火焰横向锚定在画面中央附近
-Math.abs(ignite.cx - 0.5) < 0.2 ? ok(`火焰横向锚定 cx=${ignite.cx.toFixed(2)}`) : fail(`火焰横向漂移 cx=${ignite.cx.toFixed(2)}`)
+// B. 镜像X：手在画面右 → 火球在屏幕左,左区应远亮于右区
+const right = at(seg.right.end - 1)
+right.left > right.right * 2.5
+  ? ok(`镜像X守护：右手→屏幕左 左区=${right.left.toFixed(0)} ≫ 右区=${right.right.toFixed(0)}`)
+  : fail(`镜像X失败：左区=${right.left.toFixed(0)} 右区=${right.right.toFixed(0)}(左应≫右)`)
 
-// C. 掷出后抛射火团仍存在（飞行中）
-// 注：投掷速度约 -7.25/s（归一化），起始 y≈0.25，经 dt=0.016 后 y≈0.13，第 2 帧已出屏顶
-// 故在掷出帧(throwIdx)和第 1 个 NONE 帧(postThrowIdx)验证火团可见
-const throwIdx     = ranges[SEG_THROW].start       // 掷出帧：thrown phase，throwFx 激活
-const postThrowIdx = ranges[SEG_NONE].start        // 第 1 个 NONE 帧：projectile 仍在屏内
-const throwFrame = samples[throwIdx].stats
-const postThrow  = samples[postThrowIdx].stats
-;(throwFrame.n > 200 && postThrow.n > 100) ?
-  ok(`掷出火团存在: throwFrame=${throwFrame.n} postThrow=${postThrow.n}`) :
-  fail(`掷出无火团: throwFrame=${throwFrame.n} postThrow=${postThrow.n}`)
+// C. 抛出+火尾：手已离开(fly),画面里仍有集中亮斑(飞行火球/火尾)远超空闲峰值
+const flyEarly = at(seg.fly.start + 4)
+flyEarly.peak > idle.peak * 2 && flyEarly.peak > 40
+  ? ok(`抛出火球+火尾飞行: 峰值=${flyEarly.peak.toFixed(0)} vs 空闲峰值=${idle.peak.toFixed(0)}(手已离开)`)
+  : fail(`抛出后无火球/火尾: 峰值=${flyEarly.peak.toFixed(0)} 空闲峰值=${idle.peak.toFixed(0)}`)
 
-// D. 点火段不闪烁（帧间亮像素跳变 < 60%）
-// 取点火段中间稳定窗（跳过头 5 帧暖机，到倒数第 1 帧）
+// D. 不闪烁：center 静止段相邻帧 center 亮度变化率 < 60%
 let maxJump = 0
-const flickerStart = ranges[SEG_IGNITE].start + 5
-const flickerEnd   = ranges[SEG_IGNITE].end
-for (let i = flickerStart + 1; i < flickerEnd; i++) {
-  const a = samples[i-1].stats.n, b = samples[i].stats.n
-  if (a > 50) maxJump = Math.max(maxJump, Math.abs(b - a) / a)
+for (let i = seg.center.start + 6; i < seg.center.end; i++) {
+  const a = samples[i - 1].center, b = samples[i].center
+  if (a > 10) maxJump = Math.max(maxJump, Math.abs(b - a) / a)
 }
-maxJump < 0.6 ? ok(`点火段不闪烁，最大跳变 ${(maxJump*100).toFixed(0)}%`) : fail(`点火段闪烁 ${(maxJump*100).toFixed(0)}%`)
+maxJump < 0.6 ? ok(`握球段不闪烁，最大跳变 ${(maxJump * 100).toFixed(0)}%`) : fail(`握球段闪烁 ${(maxJump * 100).toFixed(0)}%`)
 
 // E. 无 console 错误
 errors.length === 0 ? ok('无 console 错误') : fail('console 错误: ' + errors.join(' | '))
-
-// F. 镜像X映射：右侧手(cx=0.8)必须渲染在屏幕左侧(screen cx < 0.42)
-//    app 的 imgToNdc 将 image cx=0.8 映射到 NDC x=(1-0.8)*2-1=-0.6，即屏幕左侧约 20%
-//    若 mirror 项被去掉(x*2-1)，image cx=0.8 → NDC x=+0.6，落在屏幕右侧 80%，断言将失败
-const mirrorIdx = ranges[SEG_MIRROR].end - 1   // 偏心段最后一帧（火焰已稳定）
-const mirrorStat = samples[mirrorIdx].stats
-mirrorStat.n > 200 ?
-  (mirrorStat.cx < 0.42 ?
-    ok(`镜像X守护：右侧手渲染在屏幕左侧 cx=${mirrorStat.cx.toFixed(2)}`) :
-    fail(`镜像X错误：右侧手未渲染在屏幕左侧 cx=${mirrorStat.cx.toFixed(2)}，期望 < 0.42`)) :
-  fail(`镜像X段无火焰可检测: ${mirrorStat.n} 亮像素`)
 
 await browser.close()
 server.kill()

@@ -2,34 +2,72 @@ import * as THREE from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
-import { FireParticles } from './FireParticles'
-import { GlowCore } from './GlowCore'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { Fireball } from './Fireball'
+import { TrailPool } from './TrailPool'
 import type { SpellState } from '../types'
 
+/** 归一化图像坐标 → NDC：镜像 X(对齐镜像视频) + 翻转 Y(图像 y 向下→NDC 向上) */
 const imgToNdc = (x: number, y: number): [number, number] => [(1 - x) * 2 - 1, (1 - y) * 2 - 1]
 
-type HandRig = { fire: FireParticles; core: GlowCore; throwFx: FireParticles }
+const CARRIED_D = 0.16
+const THROWN_D = 0.12
+const THROWN_POOL = 8
+const TRAIL_PER_FRAME = 2
 
 export class VfxScene {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private camera: THREE.OrthographicCamera
   private composer: EffectComposer
-  private rigs: HandRig[] = []
+  private carried: Fireball[] = []
+  private thrown: Fireball[] = []
+  private trail = new TrailPool()
+  private bg?: THREE.Mesh
 
   constructor(canvas: HTMLCanvasElement, opts: { preserveDrawingBuffer?: boolean } = {}) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: !!opts.preserveDrawingBuffer })
-    this.renderer.setClearColor(0x000000, 0) // 透明，露出底下视频
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      preserveDrawingBuffer: !!opts.preserveDrawingBuffer,
+    })
+    this.renderer.setClearColor(0x000000, 0)
+    this.renderer.toneMapping = THREE.NoToneMapping // 摄像头画面保持原样
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10)
+
     for (let i = 0; i < 2; i++) {
-      const rig: HandRig = { fire: new FireParticles(), core: new GlowCore(), throwFx: new FireParticles(new THREE.Color(0xff5a1a)) }
-      this.scene.add(rig.fire.points, rig.core.mesh, rig.throwFx.points)
-      this.rigs.push(rig)
+      const f = new Fireball(i * 3.7)
+      this.carried.push(f)
+      this.scene.add(f.group)
     }
-    this.composer = new EffectComposer(this.renderer)
+    for (let i = 0; i < THROWN_POOL; i++) {
+      const f = new Fireball(i * 1.9)
+      this.thrown.push(f)
+      this.scene.add(f.group)
+    }
+    this.scene.add(this.trail.group)
+
+    // HalfFloat RT 让 HDR(>1)火色保留,bloom 才有层次
+    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 })
+    this.composer = new EffectComposer(this.renderer, rt)
     this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.9, 0.6, 0.1))
+    // 阈值 0.85:普通摄像头画面不泛光,只有 HDR 火焰发光; 强度/半径收敛避免糊屏
+    this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.35, 0.85))
+    this.composer.addPass(new OutputPass())
     this.resize()
+  }
+
+  /** 接入摄像头视频作为场景背景(镜像),这样能看见自己 */
+  setVideo(video: HTMLVideoElement) {
+    const tex = new THREE.VideoTexture(video)
+    tex.colorSpace = THREE.SRGBColorSpace
+    const mat = new THREE.MeshBasicMaterial({ map: tex, depthWrite: false, depthTest: false, toneMapped: false })
+    this.bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat)
+    this.bg.position.z = -5
+    this.bg.scale.x = -1 // 镜像，照镜子手感
+    this.bg.renderOrder = -10
+    this.scene.add(this.bg)
   }
 
   resize() {
@@ -39,26 +77,33 @@ export class VfxScene {
     this.composer.setSize(w, h)
   }
 
-  /** states: 每只手一个 SpellState（最多 2）；time 秒，确定性传入 */
-  render(states: SpellState[], time: number) {
-    for (let i = 0; i < this.rigs.length; i++) {
-      const rig = this.rigs[i]
+  /** states:每只手一个;time 秒(确定性);dt 秒(驱动拖尾衰减) */
+  render(states: SpellState[], time: number, dt: number) {
+    // 握持火球
+    for (let i = 0; i < this.carried.length; i++) {
       const st = states[i]
-      if (!st || st.phase === 'idle') {
-        rig.fire.update(0, 0, 0, time); rig.core.update(0, 0, 0, time)
+      if (st && st.armed) {
+        const [x, y] = imgToNdc(st.anchor.x, st.anchor.y)
+        this.carried[i].update(x, y, CARRIED_D, time, true)
       } else {
-        const [ax, ay] = imgToNdc(st.anchor.x, st.anchor.y)
-        if (st.phase === 'flame') { rig.fire.update(ax, ay, st.intensity, time); rig.core.update(0, 0, 0, time) }
-        else { rig.core.update(ax, ay, 0.18 + st.intensity * 0.12, time); rig.fire.update(ax, ay, st.intensity * 0.5, time) }
+        this.carried[i].update(0, 0, 0, time, false)
       }
-      // 抛射体：复用 throwFx 锚到第一颗（MVP 简化，多颗后续）
-      const st2 = states[i]
-      if (st2 && st2.projectiles.length) {
-        const p = st2.projectiles[st2.projectiles.length - 1]
-        const [px, py] = imgToNdc(p.pos.x, p.pos.y)
-        rig.throwFx.update(px, py, 1, time)
-      } else rig.throwFx.update(0, 0, 0, time)
     }
+
+    // 抛出的火球(两手汇总到共享池)+ 火尾
+    const flying = (states ?? []).flatMap((s) => (s ? s.projectiles : []))
+    for (let i = 0; i < this.thrown.length; i++) {
+      const p = flying[i]
+      if (p) {
+        const [x, y] = imgToNdc(p.pos.x, p.pos.y)
+        this.thrown[i].update(x, y, THROWN_D, time, true)
+        for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(x, y)
+      } else {
+        this.thrown[i].update(0, 0, 0, time, false)
+      }
+    }
+
+    this.trail.update(dt)
     this.composer.render()
   }
 }
