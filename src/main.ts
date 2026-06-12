@@ -1,8 +1,13 @@
+// src/main.ts
 import { startHandSource } from './tracking/HandSource'
 import { palmCenter, velocity } from './gestures/signals'
+import { OneEuro2 } from './gestures/oneEuro'
+import { ThrowWindow, type ThrowDecision } from './gestures/throwWindow'
+import { Coaster } from './tracking/coast'
 import { MagicBall } from './spells/MagicBall'
+import { timeScale } from './spells/timeDilation'
 import { VfxScene } from './vfx/VfxScene'
-import type { HandFrame, HandInput, BallState, Vec2 } from './types'
+import type { HandFrame, HandInput, Vec2 } from './types'
 
 const video = document.getElementById('cam') as HTMLVideoElement
 const canvas = document.getElementById('gl') as HTMLCanvasElement
@@ -35,9 +40,17 @@ function describeCamError(e: any): string {
 const vfx = new VfxScene(canvas, { preserveDrawingBuffer: FREEZE })
 window.addEventListener('resize', () => vfx.resize())
 
-// 全场唯一一颗魔法球 + 上一帧掌心(按 slot)
+// —— 追踪管线状态(按固定 slot 0/1) ——
 const ball = new MagicBall()
-const prevCenters: (Vec2 | null)[] = [null, null]
+const prevCenters: (Vec2 | null)[] = [null, null]  // slot 匹配用(滤波前原始值)
+const prevFiltered: (Vec2 | null)[] = [null, null] // 速度计算用(滤波后)
+const euros = [new OneEuro2(), new OneEuro2()]
+const windows = [new ThrowWindow(), new ThrowWindow()]
+const coasters = [new Coaster(), new Coaster()]
+const wasPresent = [false, false]
+let sinceThrow = Infinity // 距上次抛出的真实时间
+let vfxTime = 0           // 慢动作时间域的累计时间
+
 const dist = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.y - b.y)
 
 /** 把本帧检测到的手按「与上一帧最近」分配到固定 slot，避免左右手错位导致速度乱跳→误抛 */
@@ -57,36 +70,56 @@ function matchSlots(centers: Vec2[]): number[] {
   return cost(0, 1) + cost(1, 0) < cost(0, 0) + cost(1, 1) ? [1, 0] : [0, 1]
 }
 
-function frameToBall(f: HandFrame, dt: number): BallState {
+/** 一帧:追踪(真实时间域) → 法术+渲染(慢动作时间域)。FREEZE 与相机模式共用。 */
+function step(f: HandFrame, rawDt: number) {
   const centers = f.hands.slice(0, 2).map(palmCenter)
   const slots = matchSlots(centers)
-  const hands: HandInput[] = [
-    { center: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, present: false },
-    { center: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, present: false },
-  ]
-  const used = new Set<number>()
-  for (let i = 0; i < centers.length; i++) {
-    const slot = slots[i]
-    const center = centers[i]
-    const vel = velocity(center, prevCenters[slot], dt)
-    hands[slot] = { center, vel, present: true }
-    prevCenters[slot] = center
-    used.add(slot)
+  const raw: (Vec2 | null)[] = [null, null]
+  for (let i = 0; i < centers.length; i++) raw[slots[i]] = centers[i]
+
+  const hands: HandInput[] = []
+  for (let s = 0; s < 2; s++) {
+    let decision: ThrowDecision | null = null
+    let input: HandInput
+    const r = raw[s]
+    if (r) {
+      prevCenters[s] = r
+      const c = euros[s].filter(r, rawDt)
+      const vel = velocity(c, prevFiltered[s], rawDt)
+      prevFiltered[s] = c
+      decision = windows[s].push(vel, rawDt)
+      wasPresent[s] = true
+      input = { center: c, vel, present: true }
+    } else {
+      prevCenters[s] = null
+      prevFiltered[s] = null
+      euros[s].reset()
+      if (wasPresent[s]) { decision = windows[s].lost(); wasPresent[s] = false }
+      input = { center: { x: 0, y: 0 }, vel: { x: 0, y: 0 }, present: false }
+    }
+    let hand: HandInput = coasters[s].update(input, rawDt)
+    if (decision) {
+      // 抛出帧:虚拟/真实手都视为在场;coaster 复位,防滑行虚拟手把球又接回去
+      hand = { ...hand, present: true, throwVel: decision.vel }
+      coasters[s].reset()
+    }
+    hands.push(hand)
   }
-  for (let s = 0; s < 2; s++) if (!used.has(s)) prevCenters[s] = null
-  return ball.update(hands, dt)
+
+  const dt = rawDt * timeScale(sinceThrow)
+  const state = ball.update(hands, dt)
+  sinceThrow = state.events.includes('throw') ? 0 : sinceThrow + rawDt
+  vfxTime += dt
+  vfx.render(state, vfxTime, dt, sinceThrow)
+  return state
 }
 
 if (FREEZE) {
   // harness 模式：不开摄像头，手动喂帧 + 确定性时间
   overlay.style.display = 'none'
-  let simTime = 0
   ;(window as any).__mage = {
     feed(frame: HandFrame, dt = 0.016) {
-      simTime += dt
-      const state = frameToBall(frame, dt)
-      vfx.render(state, simTime, dt)
-      return state
+      return step(frame, Math.min(0.05, Math.max(0.001, dt)))
     },
   }
   document.getElementById('cam')!.remove()
@@ -104,11 +137,9 @@ if (FREEZE) {
         onStatus: (s) => { status.textContent = s },
         onFrame: (f: HandFrame) => {
           if (!entered) { entered = true; overlay.style.display = 'none'; vfx.setVideo(video) }
-          const now = f.t
-          const dt = Math.min(0.05, Math.max(0.001, now - lastT))
-          lastT = now
-          const state = frameToBall(f, dt)
-          vfx.render(state, now, dt)
+          const rawDt = Math.min(0.05, Math.max(0.001, f.t - lastT))
+          lastT = f.t
+          step(f, rawDt)
           hint.style.opacity = f.hands.length ? '0.3' : '0.7'
         },
       })

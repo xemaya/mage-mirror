@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { Fireball } from './Fireball'
 import { TrailPool } from './TrailPool'
+import { shake } from './shake'
 import type { BallState } from '../types'
 
 const BALL_D = 0.18           // 火球直径(NDC y 单位)
@@ -86,8 +87,8 @@ export class VfxScene {
     return [(u * 2 - 1) * Ac, 1 - 2 * v]
   }
 
-  /** ball: 全场唯一火球; time 秒(确定性); dt 秒 */
-  render(ball: BallState, time: number, dt: number) {
+  /** ball: 全场唯一火球; time 秒(确定性,慢动作域); dt 秒(慢动作域); sinceThrow 秒(真实域,驱动震动) */
+  render(ball: BallState, time: number, dt: number, sinceThrow = Infinity) {
     this.layoutBackground()
     if (ball.active) {
       const [x, y] = this.mapToNdc(ball.pos.x, ball.pos.y)
@@ -97,6 +98,8 @@ export class VfxScene {
       this.ball.update(0, 0, 0, time, false)
     }
     this.trail.update(dt)
+    const s = shake(sinceThrow)
+    this.camera.position.set(s.dx, s.dy, 0)
     this.composer.render()
   }
 }
