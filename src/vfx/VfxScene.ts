@@ -6,11 +6,13 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { FireCore } from './FireCore'
 import { TrailPool } from './TrailPool'
 import { RuneRing } from './RuneRing'
+import { EventBursts } from './EventBursts'
 import { shake } from './shake'
 import type { BallState } from '../types'
 
 const BALL_D = 0.18           // 火球直径(NDC y 单位)
 const TRAIL_PER_FRAME = 3
+const SUCTION_EVERY = 3   // 持球时每 N 帧吸入一颗粒子
 
 export class VfxScene {
   private renderer: THREE.WebGLRenderer
@@ -20,6 +22,8 @@ export class VfxScene {
   private ball = new FireCore()
   private trail = new TrailPool()
   private runes = new RuneRing()
+  private bursts = new EventBursts()
+  private frame = 0
   private bg?: THREE.Mesh
   private bgTex?: THREE.VideoTexture
   private video?: HTMLVideoElement
@@ -33,7 +37,7 @@ export class VfxScene {
     this.renderer.setClearColor(0x000000, 0)
     this.renderer.toneMapping = THREE.NoToneMapping
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10)
-    this.scene.add(this.ball.group, this.trail.group, this.runes.group)
+    this.scene.add(this.ball.group, this.trail.group, this.runes.group, this.bursts.group)
 
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 })
     this.composer = new EffectComposer(this.renderer, rt)
@@ -92,22 +96,31 @@ export class VfxScene {
   /** ball: 全场唯一火球; time 秒(确定性,慢动作域); dt 秒(慢动作域); sinceThrow 秒(真实域,驱动震动) */
   render(ball: BallState, time: number, dt: number, sinceThrow = Infinity) {
     this.layoutBackground()
+    this.frame++
     let nx = 0, ny = 0
+    if (ball.active) { const [x, y] = this.mapToNdc(ball.pos.x, ball.pos.y); nx = x; ny = y }
+
+    for (const e of ball.events) {
+      if (e === 'ignite') { this.runes.deploy(); this.bursts.emitSparks(nx, ny) }
+      if (e === 'throw') { this.runes.collapse(); this.bursts.emitShockwave(nx, ny) }
+      if (e === 'catch') { this.bursts.emitRipple(nx, ny); this.runes.deploy() }
+    }
+
     if (ball.active) {
-      const [x, y] = this.mapToNdc(ball.pos.x, ball.pos.y)
-      nx = x; ny = y
-      this.ball.update(x, y, BALL_D, time, ball.charge, true)
+      this.ball.update(nx, ny, BALL_D, time, ball.charge, true)
       if (ball.flying) {
         this.runes.collapse()
-        for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(x, y)
-      } else if (this.runes.isHidden()) {
-        this.runes.deploy() // 持球而符文未展开(点燃/接住后) → 展开
+        for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(nx, ny)
+      } else {
+        if (this.runes.isHidden()) this.runes.deploy()
+        if (this.frame % SUCTION_EVERY === 0) this.bursts.emitSuction(nx, ny, ball.charge)
       }
     } else {
       this.ball.update(0, 0, 0, time, 0, false)
       this.runes.hide()
     }
     this.runes.update(nx, ny, BALL_D * (1 + 0.5 * ball.charge), time, dt)
+    this.bursts.update(dt)
     this.trail.update(dt)
     const s = shake(sinceThrow)
     this.camera.position.set(s.dx, s.dy, 0) // 相机静止位为原点;shake 假定此前提
