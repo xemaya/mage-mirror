@@ -89,6 +89,16 @@ describe('MagicBall v4', () => {
     expect(b.update([none, none], DT).active).toBe(false)
   })
 
+  it('持球手丢失但另一手在 → 换手持球,不熄灭不发事件,pos 跟新手', () => {
+    const b = new MagicBall()
+    b.update([hand(0.3, 0.5), none], DT) // ignite slot0
+    const s = b.update([none, hand(0.7, 0.5)], DT)
+    expect(s.active).toBe(true)
+    expect(s.flying).toBe(false)
+    expect(s.events).toEqual([]) // 换手不发事件
+    expect(s.pos.x).toBeCloseTo(0.7, 5) // pos 跟新手
+  })
+
   it('确定性：相同输入相同输出', () => {
     const run = () => {
       const b = new MagicBall()

@@ -49,6 +49,7 @@ export class MagicBall {
         events.push('throw')
       } else {
         if (!h || !h.present) {
+          // 换手帧不消费新手的 throwVel(下一帧窗口结果照常生效)——同帧"旧手消失+新手抛出"的极端对齐会被静默忽略,属可接受边角
           const j = hands.findIndex((x) => x.present)
           if (j >= 0) { this.held = j; h = hands[j] }
           else {
