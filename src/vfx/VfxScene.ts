@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { FireCore } from './FireCore'
 import { TrailPool } from './TrailPool'
+import { RuneRing } from './RuneRing'
 import { shake } from './shake'
 import type { BallState } from '../types'
 
@@ -18,6 +19,7 @@ export class VfxScene {
   private composer: EffectComposer
   private ball = new FireCore()
   private trail = new TrailPool()
+  private runes = new RuneRing()
   private bg?: THREE.Mesh
   private bgTex?: THREE.VideoTexture
   private video?: HTMLVideoElement
@@ -31,7 +33,7 @@ export class VfxScene {
     this.renderer.setClearColor(0x000000, 0)
     this.renderer.toneMapping = THREE.NoToneMapping
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10)
-    this.scene.add(this.ball.group, this.trail.group)
+    this.scene.add(this.ball.group, this.trail.group, this.runes.group)
 
     const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 })
     this.composer = new EffectComposer(this.renderer, rt)
@@ -90,16 +92,25 @@ export class VfxScene {
   /** ball: 全场唯一火球; time 秒(确定性,慢动作域); dt 秒(慢动作域); sinceThrow 秒(真实域,驱动震动) */
   render(ball: BallState, time: number, dt: number, sinceThrow = Infinity) {
     this.layoutBackground()
+    let nx = 0, ny = 0
     if (ball.active) {
       const [x, y] = this.mapToNdc(ball.pos.x, ball.pos.y)
+      nx = x; ny = y
       this.ball.update(x, y, BALL_D, time, ball.charge, true)
-      if (ball.flying) for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(x, y)
+      if (ball.flying) {
+        this.runes.collapse()
+        for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(x, y)
+      } else if (this.runes.isHidden()) {
+        this.runes.deploy() // 持球而符文未展开(点燃/接住后) → 展开
+      }
     } else {
       this.ball.update(0, 0, 0, time, 0, false)
+      this.runes.hide()
     }
+    this.runes.update(nx, ny, BALL_D * (1 + 0.5 * ball.charge), time, dt)
     this.trail.update(dt)
     const s = shake(sinceThrow)
-    this.camera.position.set(s.dx, s.dy, 0)
+    this.camera.position.set(s.dx, s.dy, 0) // 相机静止位为原点;shake 假定此前提
     this.composer.render()
   }
 }
