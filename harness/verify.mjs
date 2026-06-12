@@ -1,5 +1,5 @@
 // 确定性视觉质检（ship 闸门）：握球→挥手抛出→火尾，截帧断言。
-// 模型 v3：全场一颗火球(MagicBall)被手握住/挥手抛飞。宽屏视口验证不压扁(火球要圆)。
+// 模型 v4：握球蓄力/符文阵/抛出冲击波+慢动作/接住涟漪,11 项断言
 // 跑：npm run build && node harness/verify.mjs
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'

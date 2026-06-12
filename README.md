@@ -5,11 +5,11 @@ AR 魔法镜：摄像头里看见自己，手上燃起火焰、握拳聚成火�
 ## 跑
 - `npm install`
 - `npm run dev` → http://localhost:5180 （允许摄像头）
-- 摊开手掌点火（手举高→火苗升腾）· 握拳聚焰 · 快速松手甩出
+- 手出现即点燃（符文阵展开）· 持球 2 秒蓄力变大变亮 · 快速挥手抛出（冲击波+慢动作）· 另一只手接住（涟漪）
 
 ## 测试
 - `npm test` —— 纯逻辑单测（手势/信号/物理/状态机）
-- `npm run build && npm run harness` —— 确定性视觉质检（ship 闸门，截帧断言火焰出现/锚定/不闪/掷出）
+- `npm run build && npm run harness` —— 确定性视觉质检（ship 闸门，截帧断言火焰出现/锚定/不闪/掷出/点燃/蓄力/冲击波/慢动作/接住）
 
 ## 架构
 单向数据流 `camera → tracking(OneEuro/速度窗口/丢失滑行) → spells(MagicBall事件+charge) → vfx(shader火核+符文阵+事件粒子) → compositor`。
