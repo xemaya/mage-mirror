@@ -18,8 +18,16 @@ export type GestureState = {
 
 export type Projectile = { pos: Vec2; vel: Vec2; born: number }
 
-/** 单只手的输入（按固定 slot 0/1） */
-export type HandInput = { center: Vec2; vel: Vec2; present: boolean }
+/** 单只手的输入（按固定 slot 0/1，经 oneEuro+coast 处理） */
+export type HandInput = {
+  center: Vec2
+  vel: Vec2
+  present: boolean
+  /** 本帧速度窗口判定的抛出速度(已含方向与VEL_SCALE);缺省=本帧无抛出 */
+  throwVel?: Vec2 | null
+}
+
+export type BallEvent = 'ignite' | 'throw' | 'catch'
 
 /** 全场唯一一颗魔法球的状态（被某手握着 or 飞行中，可被另一手接住） */
 export type BallState = {
@@ -29,6 +37,10 @@ export type BallState = {
   pos: Vec2
   /** 飞行中(true) 还是被握着(false) */
   flying: boolean
+  /** 持球蓄力 0~1(约2s满);抛出/接住后重新累积 */
+  charge: number
+  /** 当帧发生的事件 */
+  events: BallEvent[]
 }
 
 /** MediaPipe 21 点索引 */
