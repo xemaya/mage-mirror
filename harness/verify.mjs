@@ -71,6 +71,29 @@ async function measure(page) {
   })
 }
 
+// 环带亮度测量(专用于涟漪检测):
+// 以像素坐标 (cxPx, cyPx) 为圆心，测量内外半径 [r0, r1](单位:像素)环带内的平均亮度。
+// NDC 半径 r_ndc 对应像素半径 r_ndc * h/2（y方向 NDC±1=h像素）。
+async function measureRingBand(page, cxPx, cyPx, r0, r1) {
+  return await page.evaluate(([cxPx, cyPx, r0, r1]) => {
+    const c = document.getElementById('gl'), w = c.width, h = c.height
+    const t = document.createElement('canvas'); t.width = w; t.height = h
+    const ctx = t.getContext('2d')
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(c, 0, 0)
+    const d = ctx.getImageData(0, 0, w, h).data
+    const r0sq = r0 * r0, r1sq = r1 * r1
+    let s = 0, n = 0
+    for (let y = Math.max(0, (cyPx - r1) | 0); y < Math.min(h, (cyPx + r1 + 1) | 0); y += 2)
+      for (let x = Math.max(0, (cxPx - r1) | 0); x < Math.min(w, (cxPx + r1 + 1) | 0); x += 2) {
+        const dx = x - cxPx, dy = y - cyPx, dsq = dx*dx + dy*dy
+        if (dsq < r0sq || dsq > r1sq) continue
+        const i = (y * w + x) * 4; s += d[i] + d[i + 1] + d[i + 2]; n++
+      }
+    return n ? s / n : 0
+  }, [cxPx, cyPx, r0, r1])
+}
+
 const PORT = 4173
 const server = spawn('npx', ['vite', 'preview', '--port', String(PORT)], { stdio: 'ignore', shell: true })
 await new Promise((r) => setTimeout(r, 3000))
@@ -91,18 +114,48 @@ for (const f of frames) {
 }
 
 // —— 互动段:重新点燃→快挥跟丢抛出→飞行 25 帧(慢动作+宽限过后)→手放到球上接住 ——
-// beforeCatch 在抛出前(持球稳态,~2800n)采样；atCatch 在接住后(涟漪+符文阵,~5000n)采样
-// 对比 抛前稳态 vs 接住后爆发：1.2 倍阈值 swiftshader 实测约 1.88×，稳定裕量足
+// J 涟漪检测(方向2，双环带比值凸起):
+//   以接住点(亮斑质心)为圆心，设内带 10-36px / 外带 42-80px。
+//   emitRipple 的环纹理(grow=1.8,寿命 0.5s) 在帧 4~6 时 scale 0.30~0.39 NDC，
+//   bright 区(62-95% half-width)落入 42-80px 外带，使外带相对内带临时变亮。
+//   lateBump = max(帧4~6 outer/inner) / max(帧1~3 outer/inner)
+//   有涟漪≈1.05；无涟漪≈1.00；阈值1.02（消融实测裕量约 2.5×）
 const feed = (fr) => page.evaluate((fr) => window.__mage.feed(fr, 0.016), fr)
 for (let i = 0; i < 20; i++) await feed({ hands: [handAt(0.3, 0.5)] }) // 重新 ignite+持球
-const beforeCatch = await measure(page)  // 抛出前持球稳态基准(n≈2800，无飞行粒子)
 await feed({ hands: [handAt(0.35, 0.49)] })
 await feed({ hands: [handAt(0.4, 0.48)] })
 await feed({ hands: [handAt(0.45, 0.47)] })
 let st = await feed({ hands: [] }) // 手消失 → lost() 抛出
 for (let i = 0; i < 25; i++) st = await feed({ hands: [] })
-const stCatch = await feed({ hands: [handAt(st.pos.x, st.pos.y)] }) // 手出现在球上
-const atCatch = await measure(page)  // 接住后:飞行尾迹+涟漪环+符文阵展开(n≈5000)
+// 接住前 1 帧：测量球的当前位置(亮斑质心)处同半径环带的基线亮度
+const preCatchM = await measure(page)
+const catchPxX = preCatchM.cx, catchPxY = preCatchM.cy // 接住点像素坐标(用飞行最后帧质心)
+const H = 720 // viewport 固定高度
+// 双环带（内/外对比）：
+// 内环带 10-36px：球核+近场trail，涟漪环入场时相对稳定
+// 外环带 42-80px：涟漪环在帧 4~7 通过此带(scale 0.33~0.45 NDC → 圆环 bright 在此范围)
+// 关键信号：接住后帧 3-7 内，有涟漪时 outer/inner 比值高于飞行最后帧基线
+const innerR0 = 10, innerR1 = 36, outerR0 = 42, outerR1 = 80
+const baseInner = await measureRingBand(page, catchPxX, catchPxY, innerR0, innerR1)
+const ringBase = await measureRingBand(page, catchPxX, catchPxY, outerR0, outerR1) // outer base
+const stCatch = await feed({ hands: [handAt(st.pos.x, st.pos.y)] }) // 接住帧(触发 emitRipple)
+// 接住后帧 1~6 采样（涟漪环通过外带期间）
+// 帧 1~3：涟漪环尚小（scale 0.19-0.26 NDC），几乎没到外带 → 用作"早期基线"
+// 帧 4~6：涟漪环 scale 0.30-0.39 NDC → bright 区 43-62px 落入外带 → 用作"信号窗口"
+// 信号指标：lateBump = max(帧4~6 outer/inner) / max(帧1~3 outer/inner)
+// 有涟漪：lateBump≈1.05；无涟漪：lateBump≈1.00 → 阈值取 1.02
+const innerBandVals = []
+const outerBandVals = []
+for (let i = 0; i < 6; i++) {
+  await feed({ hands: [handAt(st.pos.x, st.pos.y)] })
+  innerBandVals.push(await measureRingBand(page, catchPxX, catchPxY, innerR0, innerR1))
+  outerBandVals.push(await measureRingBand(page, catchPxX, catchPxY, outerR0, outerR1))
+}
+const ratios = innerBandVals.map((v, i) => outerBandVals[i] / v)
+const earlyMax = Math.max(ratios[0], ratios[1], ratios[2])   // 帧 1~3
+const lateMax = Math.max(ratios[3], ratios[4], ratios[5])    // 帧 4~6
+const lateBump = lateMax / earlyMax  // 有涟漪：>1.02；无涟漪：≈1.00
+const ringSignal = lateBump
 
 const fail = (m) => { console.error('❌ ' + m); process.exitCode = 1 }
 const ok = (m) => console.log('✅ ' + m)
@@ -175,12 +228,16 @@ dxLate > 0 && dxEarly < dxLate * 0.7
   ? ok(`慢动作生效: 早段位移=${dxEarly.toFixed(1)}px < 恢复后=${dxLate.toFixed(1)}px×0.7`)
   : fail(`慢动作未生效: 早段=${dxEarly.toFixed(1)}px 恢复后=${dxLate.toFixed(1)}px`)
 
-// J. 接住:状态层 flying=false + 涟漪让亮点数瞬时上跳
+// J. 接住:状态层 flying=false + 涟漪环带比值在帧 4~6 相对帧 1~3 显著跳升
+// lateBump = max(帧4~6 outer/inner) / max(帧1~3 outer/inner)
+// 有涟漪：lateBump≈1.05（ripple 环 bright 区落入外带 42-80px 使外带相对变亮）
+// 无涟漪：lateBump≈1.00（只有 trail 均匀衰退，比值不跳升）
+// 阈值 1.02（swiftshader 实测裕量≈2.5×）
 const caughtOk = stCatch && stCatch.flying === false
-const rippleOk = atCatch.n > beforeCatch.n * 1.2
+const rippleOk = ringSignal > 1.02
 caughtOk && rippleOk
-  ? ok(`接住: flying=false, 涟漪亮点 ${beforeCatch.n}→${atCatch.n}`)
-  : fail(`接住失败: flying=${stCatch?.flying} 涟漪 ${beforeCatch.n}→${atCatch.n}`)
+  ? ok(`接住: flying=false, 涟漪 lateBump=${ringSignal.toFixed(3)} > 1.02`)
+  : fail(`接住失败: flying=${stCatch?.flying} 涟漪 lateBump=${ringSignal.toFixed(3)} ≤ 1.02`)
 
 await browser.close()
 server.kill()
