@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { Fireball } from './Fireball'
+import { FireCore } from './FireCore'
 import { TrailPool } from './TrailPool'
 import { shake } from './shake'
 import type { BallState } from '../types'
@@ -16,7 +16,7 @@ export class VfxScene {
   private scene = new THREE.Scene()
   private camera: THREE.OrthographicCamera
   private composer: EffectComposer
-  private ball = new Fireball(0)
+  private ball = new FireCore()
   private trail = new TrailPool()
   private bg?: THREE.Mesh
   private bgTex?: THREE.VideoTexture
@@ -92,10 +92,10 @@ export class VfxScene {
     this.layoutBackground()
     if (ball.active) {
       const [x, y] = this.mapToNdc(ball.pos.x, ball.pos.y)
-      this.ball.update(x, y, BALL_D, time, true)
+      this.ball.update(x, y, BALL_D, time, ball.charge, true)
       if (ball.flying) for (let k = 0; k < TRAIL_PER_FRAME; k++) this.trail.emit(x, y)
     } else {
-      this.ball.update(0, 0, 0, time, false)
+      this.ball.update(0, 0, 0, time, 0, false)
     }
     this.trail.update(dt)
     const s = shake(sinceThrow)
