@@ -162,7 +162,7 @@ export class OneEuro2 {
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `npx vitest run src/gestures/oneEuro.test.ts`
-Expected: 5 passed。若"快速移动"用例失败（滞后>0.05），把默认 `beta` 上调到 0.6 再跑——这是该滤波器唯一需要调的旋钮。
+Expected: 5 passed。若"快速移动"用例失败（滞后>0.05），把默认 `beta` 上调到 1.1 再跑——实测临界点在 beta≈1.05；静止平滑由 minCutoff 主导，调 beta 无副作用。这是该滤波器唯一需要调的旋钮。
 
 - [ ] **Step 5: 提交**
 

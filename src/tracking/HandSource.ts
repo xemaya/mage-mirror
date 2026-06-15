@@ -19,7 +19,10 @@ export async function startHandSource({ video, onFrame, onStatus }: HandSourceOp
 
   // 1) 先要摄像头 —— 这样权限弹窗紧跟用户点击出现，且不被模型下载拖到 6 秒后
   onStatus?.('正在唤起摄像头…')
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false })
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+    audio: false,
+  })
   video.srcObject = stream
   await video.play()
 
@@ -30,6 +33,7 @@ export async function startHandSource({ video, onFrame, onStatus }: HandSourceOp
     baseOptions: { modelAssetPath: MODEL, delegate: 'GPU' },
     runningMode: 'VIDEO',
     numHands: 2,
+    minTrackingConfidence: 0.3, // 默认0.5;调低换召回,快速挥手少丢
   })
   onStatus?.('')
 
